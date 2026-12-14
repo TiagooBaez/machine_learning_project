@@ -1,0 +1,8 @@
+# Ejecutables y archivos compilados
+*.exe
+*.o
+*.obj
+*.out
+
+# Configuración local de VS Code
+.vscode/
