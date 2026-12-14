@@ -1,27 +1,28 @@
-# Estructura de Datos y Tensores en C++
+# Machine Learning Project (C++17)
 
-Implementación desde cero en C++17 de estructuras de datos y una clase `Tensor` multidimensional (rangos $0$ a $N$) sin dependencias externas. El proyecto está orientado a comprender la gestión contigua de memoria, la localidad de caché y los fundamentos de álgebra lineal detrás de los motores de cálculo numérico.
+From-scratch implementation in **C++17** of multidimensional tensors (ranks $0$ to $N$) and foundational linear algebra primitives without external dependencies. The goal of this project is to understand contiguous memory management, cache locality, and the mathematical building blocks behind numerical computing and machine learning engines.
 
-## Decisiones de diseño
+## Design Decisions
 
-* **Almacenamiento contiguo (*row-major*):** Los elementos se almacenan en un único `std::vector<double>` plano para maximizar la localidad de caché, acompañados de su vector de dimensiones (`shape_`).
-* **Soporte de casos borde:** Manejo explícito de escalares de rango 0 (`shape = {}`), tensores con dimensiones nulas (`0`) y detección preventiva de desbordamiento entero (`std::overflow_error`) al calcular la capacidad total.
-* **Validación estricta:** Comprobación de rango, dimensiones y límites de índice en tiempo de ejecución mediante excepciones de la librería estándar (`std::invalid_argument`, `std::out_of_range`, `std::overflow_error`).
+* **Contiguous Row-Major Storage:** Elements are stored in a single flat `std::vector<double>` to maximize CPU cache locality, paired with a shape descriptor (`shape_`).
+* **Edge-Case Safety:** Explicit handling of rank-0 scalars (`shape = {}`), zero-sized dimensions (`0`), and integer overflow detection (`std::overflow_error`) when computing total element counts.
+* **Strict Runtime Validation:** Rank, dimension, and index bounds are validated via standard exceptions (`std::invalid_argument`, `std::out_of_range`, `std::overflow_error`).
 
-## Funcionalidades
+## Features
 
-- [x] Construcción con validación de forma y capacidad (`shape`, `data`, `rank`, `numel`, `dimension`)
-- [x] Indexación multidimensional de lectura y escritura (`at`)
-- [x] Reducción total (`sum`) y producto escalar de vectores (`dot`)
-- [x] Operaciones aritméticas elemento a elemento (`+`, `-`, `*`)
-- [x] Multiplicación matricial 2D (`matmul`)
-- [ ] Precalculo y caché de `strides_` en el constructor
-- [ ] Operaciones de cambio de forma (`reshape`, `transpose`)
-- [ ] Soporte de *broadcasting* en operaciones binarias
+- [x] Construction with shape and capacity validation (`shape`, `data`, `rank`, `numel`, `dimension`)
+- [x] Bounds-checked multidimensional indexing for read and write access (`at`)
+- [x] Total reduction (`sum`) and 1D vector dot product (`dot`)
+- [x] Element-wise arithmetic operators (`+`, `-`, `*`)
+- [x] 2D matrix multiplication (`matmul`)
+- [ ] Broadcasting support for binary operations (e.g., adding bias vectors)
+- [ ] Precomputed and cached `strides_` in the constructor
+- [ ] Shape manipulation (`reshape`, `transpose`)
+- [ ] Automatic differentiation and basic neural network layers
 
-## Compilación y pruebas
+## Build & Run
 
-Requiere un compilador compatible con **C++17** (`g++` o `clang++`). El archivo incluye una batería de pruebas unitarias basadas en `assert`.
+Requires a **C++17**-compatible compiler (`g++` or `clang++`). The source file includes an `assert`-based unit test suite.
 
 ```bash
 g++ -std=c++17 -O2 -Wall -Wextra tensor.cpp -o tensor.exe
