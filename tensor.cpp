@@ -113,7 +113,7 @@ public:
 		const std::size_t left_cols=shape_[1];		
 		const std::size_t right_rows=other.shape_[0];
 		const std::size_t right_cols=other.shape_[1];		
-		if (left_cols != right_cols)
+		if (left_cols != right_rows)
 		{
 			throw std::invalid_argument("matmul inner dim must be match");	
 		}
@@ -124,7 +124,7 @@ public:
 		{
 			for (std::size_t col = 0; col < right_cols; ++col)
 		{ double sum=0.0;
-			for (std::size_t index = 0; index < right_cols; ++index){
+			for (std::size_t index = 0; index < left_cols; ++index){
 				sum += at({row,index})* other.at({index,col});
 			}
 			result_data[row*right_cols + col]=sum;
@@ -354,7 +354,17 @@ int main() {
 	assert((empty_dot_product.rank()==0));
 	assert((empty_dot_product.at({})==0));
  
-	std::
+	std::cout<<"Test 22\n";
+	const Tensor inputs({2,3},
+		{1.0,2.0,3.0,
+		4.0,5.0,6.0});
+	const Tensor weights({3,1},
+		{7.0,
+		 8.0
+		,9.0});
+	const Tensor matmul_result= inputs.matmul(weights);
+	assert((matmul_result.shape()==std::vector<std::size_t>{2,1}));
+	assert((matmul_result.data()==std::vector<double>{58.0,139.0}));	
 	
 	std::cout << "Succes\n";
 	return 0;
