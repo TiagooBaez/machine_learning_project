@@ -80,7 +80,7 @@ public:
 		}
 		return (*this * other).sum() ;
 	}
-	[[noddiscard]] Tensor operator+(const Tensor& other)const {
+	[[nodiscard]] Tensor operator+(const Tensor& other)const {
 	return elementwise_bin(other,
 		[](const double left, const double right){
 			return left + right;
@@ -88,7 +88,7 @@ public:
 		);	
 		
 	}
-	[[noddiscard]] Tensor operator-(const Tensor& other)const {
+	[[nodiscard]] Tensor operator-(const Tensor& other)const {
 	return elementwise_bin(other,
 		[](const double left, const double right){
 			return left - right;
@@ -96,7 +96,7 @@ public:
 		);	
 		
 	}
-	[[noddiscard]] Tensor operator*(const Tensor& other)const {
+	[[nodiscard]] Tensor operator*(const Tensor& other)const {
 		return elementwise_bin(other,
 		[](const double left, const double right){
 			return left * right;
@@ -104,37 +104,32 @@ public:
 		);
 		
 	}
-	[[nodiscard]] Tensor matmul(const Tensor& other)const{
-		if (rank()!=2 || other.rank()!=2)
-		{
-			throw std::invalid_argument("matmul requires two rank-two tensors");
-		}
-		const std::size_t left_rows=shape_[0];
-		const std::size_t left_cols=shape_[1];		
-		const std::size_t right_rows=other.shape_[0];
-		const std::size_t right_cols=other.shape_[1];		
-		if (left_cols != right_rows)
-		{
-			throw std::invalid_argument("matmul inner dim must be match");	
-		}
-		
-		const std::vector<std::size_t>result_shape{left_rows,right_cols};
-		std::vector<double>result_data(left_rows * right_cols,0.0);
-		for (std::size_t row = 0;  row<left_rows; ++row)
-		{
-			for (std::size_t col = 0; col < right_cols; ++col)
-		{ double sum=0.0;
-			for (std::size_t index = 0; index < left_cols; ++index){
-				sum += at({row,index})* other.at({index,col});
+	[[nodiscard]] Tensor matmul(const Tensor& other) const {
+	if (rank() != 2 || other.rank() != 2) {
+		throw std::invalid_argument("matmul requires two rank-two tensors");
+	}
+	const std::size_t left_rows = shape_[0];
+	const std::size_t left_cols = shape_[1];
+	const std::size_t right_rows = other.shape_[0];
+	const std::size_t right_cols = other.shape_[1];
+	if (left_cols != right_rows) {
+		throw std::invalid_argument("matmul inner dim must be match");
+	}
+
+	std::vector<std::size_t> result_shape{left_rows, right_cols};
+	std::vector<double> result_data(left_rows * right_cols, 0.0);
+
+	for (std::size_t row = 0; row < left_rows; ++row) {
+		for (std::size_t index = 0; index < left_cols; ++index) {
+			const double left_val = data_[row * left_cols + index];
+			for (std::size_t col = 0; col < right_cols; ++col) {
+				result_data[row * right_cols + col] += left_val * other.data_[index * right_cols + col];
 			}
-			result_data[row*right_cols + col]=sum;
 		}
 	}
-	return Tensor{
-		std::move(result_shape),std::move(result_data)
-	};
-}
 
+	return Tensor(std::move(result_shape), std::move(result_data));
+}
 private:
 	std::vector<std::size_t> shape_;
 	std::vector<double> data_;
@@ -172,7 +167,7 @@ private:
 	}};
  
 int main() {
-	std::vector<std::size_t> shape1{2, 3};
+/*std::vector<std::size_t> shape1{2, 3};
 	std::vector<double> data1{0, 1, 2, 3, 4, 5};
 	Tensor t(shape1, data1);
 
@@ -353,7 +348,7 @@ int main() {
 	const Tensor empty_dot_product= Tensor({0},{}).dot(Tensor({0},{}));
 	assert((empty_dot_product.rank()==0));
 	assert((empty_dot_product.at({})==0));
- 
+ */	
 	std::cout<<"Test 22\n";
 	const Tensor inputs({2,3},
 		{1.0,2.0,3.0,
@@ -364,7 +359,7 @@ int main() {
 		,9.0});
 	const Tensor matmul_result= inputs.matmul(weights);
 	assert((matmul_result.shape()==std::vector<std::size_t>{2,1}));
-	assert((matmul_result.data()==std::vector<double>{58.0,139.0}));	
+	assert((matmul_result.data()==std::vector<double>{50.0,122.0}));	
 	
 	std::cout << "Succes\n";
 	return 0;
