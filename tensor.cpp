@@ -360,7 +360,11 @@ int main() {
 	const Tensor matmul_result= inputs.matmul(weights);
 	assert((matmul_result.shape()==std::vector<std::size_t>{2,1}));
 	assert((matmul_result.data()==std::vector<double>{50.0,122.0}));	
-	
+	//forms doesnt match, we need to add a broadcastable bias
+	const Tensor expanded_bias({2,1},//this is horrible, we need to implement broadcasting
+		{1.0,
+		 2.0});
+	const Tensor pred23= matmul_result + expanded_bias;
 	std::cout << "Succes\n";
 	return 0;
 }
