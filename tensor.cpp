@@ -188,10 +188,9 @@ private:
 		std::size_t flat_index = 0;
 		std::size_t stride = 1;
 		for (std::size_t axis = rank(); axis-- > 0;) {
-			const std::size_t current_axis = axis - 1;
-			flat_index += idx[current_axis] * stride;
-			stride *= shape_[current_axis];
-		 }
+	flat_index += idx[axis] * stride;
+	stride *= shape_[axis];
+}
 		 return flat_index;
 		
 	}
@@ -460,7 +459,7 @@ int main() {
 
 	//forms doesnt match, we need to add a broadcastable bias
 	assert((pred23.shape()==std::vector<std::size_t>{2,1}));
-	
+
 	std::cout << "Succes\n";
 	return 0;
-}
+} 
