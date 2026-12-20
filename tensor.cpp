@@ -6,6 +6,7 @@
 #include <cassert>
 #include <string>
 #include <utility>
+#include <algorithm>
 
 class Tensor {
 public:
@@ -133,19 +134,47 @@ public:
 private:
 	std::vector<std::size_t> shape_;
 	std::vector<double> data_;
-	[[nodiscard]] Tensor elementwise_bin(const Tensor& other,const auto& operation)const{
-		if(shape_ != other.shape_){
-			throw std::invalid_argument("elementwise operations must be equal shape");
+	[[nodiscard]] Tensor elementwise_bin(
+		const Tensor& other,
+		const auto& operation)const{	
+			 std::vector<std::size_t> result_shape = broadcast_shape(shape_ , other.shape_);
+			const std::vector<std::size_t>left_strides = effective_strides(shape_,strides(),result_shape.size());		
+			const std::vector<std::size_t>right_strides = effective_strides(other.shape_,other.strides(),result_shape.size());
+			std::size_t result_numel=1;
+			for(const std::size_t dim: result_shape){
+				result_numel*=dim;
+			}
+			std::vector<double> result_data(result_numel);
+			std::vector<std::size_t> coordinate(result_shape.size(),0);
+			for(std::size_t flat=0; flat<result_numel; ++flat){
+				const std::size_t left_index=stride_offset(coordinate,left_strides);
+				const std::size_t right_index=stride_offset(coordinate,right_strides);
+				result_data[flat]=operation(data_[left_index], other.data_[right_index]);
+				advance_coord(coordinate, result_shape);
+			}
+			return Tensor(result_shape,std::move(result_data));
+		}	
+		[[nodiscard]] static std::size_t stride_offset(
+			const std::vector<std::size_t>& coordinate,
+			const std::vector<std::size_t>& effective_strides
+		){
+			std::size_t index=0;
+			for(std::size_t axis=0; axis<coordinate.size();++axis){
+				index += coordinate[axis]*effective_strides[axis];
+			}
+			return index;
 		}
-		std::vector<double> result_data;
-		result_data.reserve(numel());
-		for (std::size_t index = 0; index < numel(); index++)
-		{
-			result_data.push_back(operation(data_[index], other.data_[index]));
-		}
-		return Tensor(shape_,std::move(result_data));
-
-	}
+		static void advance_coord(
+			std::vector<std::size_t>& coordinate,
+			const std::vector<std::size_t>& shape
+		){
+			for(std::size_t axis = coordinate.size(); axis-- > 0;){
+				if(++coordinate[axis]<shape[axis]){
+					return;
+				}
+				coordinate[axis]=0;
+			}
+		}	
 	std::size_t flat_index(const std::vector<std::size_t>& idx)const {
 		if (idx.size() != rank()) {
 			throw std::invalid_argument("Number of indices must match tensor rank");
@@ -158,13 +187,76 @@ private:
 
 		std::size_t flat_index = 0;
 		std::size_t stride = 1;
-		for (std::size_t axis = rank(); axis > 0; --axis) {
+		for (std::size_t axis = rank(); axis-- > 0;) {
 			const std::size_t current_axis = axis - 1;
 			flat_index += idx[current_axis] * stride;
 			stride *= shape_[current_axis];
 		 }
 		 return flat_index;
-	}};
+		
+	}
+	[[nodiscard]]std::vector<std::size_t>strides() const {
+		std::vector<std::size_t>result(shape_.size());
+		std::size_t stride =1;
+		for (std::size_t axis = rank(); axis-- > 0;) {
+			result[axis]=stride;
+			stride *= shape_[axis];
+			
+		 }
+		 return result;
+		
+	}
+	[[nodiscard]]static std::vector<std::size_t>broadcast_shape(
+		const std::vector<std::size_t>& left,
+		const std::vector<std::size_t>& right
+	){
+		const std::size_t rank = std::max(left.size(), right.size());
+		std::vector<std::size_t> result(rank);
+		const std::size_t left_offset= rank - left.size();
+		const std::size_t right_offset= rank - right.size();
+		for (std::size_t axis = 0; axis < rank; ++axis)
+		{
+			const bool left_has_axis= axis >= left_offset;
+			const bool right_has_axis= axis >= right_offset;
+			std::size_t left_dim=1;
+			if(left_has_axis){
+				const std::size_t left_axis =axis - left_offset;
+				left_dim=left[left_axis];
+			}
+			std::size_t right_dim=1;
+			if(right_has_axis){
+				const std::size_t right_axis =axis - right_offset;
+				right_dim=right[right_axis];
+			}
+			const bool sizes_match = left_dim ==right_dim;
+			const bool left_can_stretch= left_dim==1;
+			const bool right_can_stretch= right_dim==1;
+			if(!sizes_match && !left_can_stretch && !sizes_match && !right_can_stretch){
+				throw std::invalid_argument("cannot broadcast -s shape mistmacth at dimension" + std::to_string(axis));
+			}
+			result[axis]= std::max(left_dim, right_dim);
+			
+		}
+		return result;
+		
+
+	}
+	[[nodiscard]] static std::vector<std::size_t>effective_strides(
+		const std::vector<std::size_t>& shape,
+		const std::vector<std::size_t>&own_stride,
+		const std::size_t target_rank
+	){
+		std::vector<std::size_t> result(target_rank,0);
+		const std::size_t offset = target_rank - shape.size();
+		for(std::size_t axis=0; axis<shape.size();++axis){
+			if(shape[axis]!=1){
+				result[offset + axis]= own_stride[axis];
+			}
+			
+		}
+		return result;
+	}
+};
  
 int main() {
 /*std::vector<std::size_t> shape1{2, 3};
@@ -313,7 +405,7 @@ int main() {
 
 	const Tensor scalar_sum= Tensor({},{5.0}) + Tensor({},{10.0});
 	assert((scalar_sum.rank()==0));
-	assert((scalar_sum.at({})==15.0));
+	assert((scalar_sum.at({})==15.0));*/
 	
 	const Tensor empty_sum= Tensor({0},{}) + Tensor({0},{});
 	assert((empty_sum.shape()==std::vector<std::size_t>{0}));
@@ -322,7 +414,7 @@ int main() {
 	bool rejected_shapes{};
 	try
 	{
-		const auto invalid = Tensor({2},{1.0,2.0}) + Tensor({1,2},{1.0,2.0}) ;
+		const auto invalid = Tensor({3},{1.0,2.0,3.0}) + Tensor({1,2},{1.0,2.0}) ;
 	}
 	catch(const std::invalid_argument& )
 	{
@@ -348,7 +440,7 @@ int main() {
 	const Tensor empty_dot_product= Tensor({0},{}).dot(Tensor({0},{}));
 	assert((empty_dot_product.rank()==0));
 	assert((empty_dot_product.at({})==0));
- */	
+ 
 	std::cout<<"Test 22\n";
 	const Tensor inputs({2,3},
 		{1.0,2.0,3.0,
@@ -365,6 +457,10 @@ int main() {
 		{1.0,
 		 2.0});
 	const Tensor pred23= matmul_result + expanded_bias;
+
+	//forms doesnt match, we need to add a broadcastable bias
+	assert((pred23.shape()==std::vector<std::size_t>{2,1}));
+	
 	std::cout << "Succes\n";
 	return 0;
 }
