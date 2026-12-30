@@ -3,6 +3,6 @@
 *.o
 *.obj
 *.out
-
+.autograd.cpp
 # Configuración local de VS Code
 .vscode/

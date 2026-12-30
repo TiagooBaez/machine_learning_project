@@ -36,6 +36,7 @@ public:
     friend Value operator+(const Value& left,const Value& right);
     friend Value operator-(const Value& left,const Value& right);
     friend Value operator*(const Value& left,const Value& right);
+   
     void backward()
     {
         std::unordered_set<Node*> visited;

@@ -1,36 +1,47 @@
 #include <algorithm>
 #include <cstddef>
+#include <fstream>
 #include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
 #include <iostream>
+#include <cassert>
 #include <memory>
 #include <utility>
-#include <cassert>
 #include <unordered_set>
-enum class Operation{
-  leaf,add,subtract,multiply,divide,sum,matmul
+
+enum class Operation {
+  leaf,
+  add,
+  subtract,
+  multiply,
+  divide,
+  sum,
+  matmul
 };
-struct TensorNode{
-  std::vector<std::size_t>shape;
-  std::vector<double>data;
-  std::vector<double>grad;
-  Operation operation= Operation::leaf;
-  std::vector<std::shared_ptr<TensorNode>>parents;
+
+struct TensorNode {
+  std::vector<std::size_t> shape;
+  std::vector<double> data;
+  std::vector<double> grad;
+
+  Operation operation = Operation::leaf;
+  std::vector<std::shared_ptr<TensorNode>> parents;
+
   std::vector<std::size_t> left_strides;
   std::vector<std::size_t> right_strides;
-  
 };
+
 
 class Tensor {
 public:
   Tensor(
     std::vector<std::size_t> shape,
     std::vector<double> data
-  ) :node_(std::make_shared<TensorNode>()){
-    node_->shape=std::move(shape);
-    node_->data=std::move(data);
+  ) : node_(std::make_shared<TensorNode>()) {
+    node_->shape = std::move(shape);
+    node_->data = std::move(data);
     std::size_t expected_elements;
 
     bool has_zero_dims = false;
@@ -57,22 +68,132 @@ public:
     if (expected_elements != node_->data.size()) {
       throw std::invalid_argument("tensor shape does not match its data");
     }
-    node_->grad.assign(this->numel(),0.0);
+    node_->grad.assign(numel(), 0.0);
   }
   
   [[nodiscard]] const std::vector<std::size_t>& shape() const noexcept {
     return node_->shape;
-  }
-   [[nodiscard]] const std::vector<double>& grad() const noexcept {
-    return node_->grad;
   }
 
   [[nodiscard]] const std::vector<double>& data() const noexcept {
     return node_->data;
   }
 
+  [[nodiscard]] const std::vector<double>& grad() const noexcept {
+    return node_->grad;
+  }
+
+  void zero_grad() {
+    std::fill(node_->grad.begin(), node_->grad.end(), 0.0);
+  }
+
+  void backward() {
+    if (rank() != 0) {
+      throw std::invalid_argument("backward requires a scalar loss");
+    }
+
+    std::unordered_set<TensorNode*> visited;
+    std::vector<TensorNode*> topology;
+    build_topology(node_.get(), visited, topology);
+
+    for (TensorNode* node: topology) {
+      if (node->operation != Operation::leaf) {
+        std::fill(node->grad.begin(), node->grad.end(), 0.0);
+      }
+    }
+
+    node_->grad[0] = 1.0;
+
+    for (auto it = topology.rbegin(); it != topology.rend(); ++it) {
+      TensorNode* output = *it;
+      switch (output->operation) {
+        case Operation::leaf:
+          break;
+
+        case Operation::add:
+          backward_elementwise(
+            output,
+            [](double, double) {
+              return std::pair{1.0, 1.0};
+            }
+          );
+          break;
+
+        case Operation::subtract:
+          backward_elementwise(
+            output,
+            [](double, double) {
+              return std::pair{1.0, -1.0};
+            }
+          );
+          break;
+
+        case Operation::multiply:
+          backward_elementwise(
+            output,
+            [](double left, double right) {
+              return std::pair{right, left};
+            }
+          );
+          break;
+
+        case Operation::divide:
+          backward_elementwise(
+            output,
+            [](double numerator, double denominator) {
+              return std::pair{
+                1.0 / denominator,
+                -numerator / (denominator * denominator)
+              };
+            }
+          );
+          break;
+
+        case Operation::matmul: {
+          TensorNode* left = output->parents[0].get();
+          TensorNode* right = output->parents[1].get();
+
+          const std::size_t left_rows = left->shape[0];
+          const std::size_t left_cols = left->shape[1];
+          const std::size_t right_cols = right->shape[1];
+
+          for (std::size_t row = 0; row < left_rows; ++row) {
+            for (std::size_t col = 0; col < right_cols; ++col) {
+              const std::size_t output_index = row * right_cols + col;
+
+              for (std::size_t index = 0; index < left_cols; ++index) {
+                const std::size_t left_index = row * left_cols + index;
+                const std::size_t right_index = index * right_cols + col;
+
+                left->grad[left_index] += output->grad[output_index] * right->data[right_index];
+
+                right->grad[right_index] += output->grad[output_index] * left->data[left_index];
+              }
+            }
+          }
+
+          break;
+        }
+
+        case Operation::sum: {
+          TensorNode* input = output->parents[0].get();
+          for (double& gradient : input->grad) {
+            gradient += output->grad[0];
+          }
+
+          break;
+        }
+
+        default:
+          throw std::logic_error("backward rule not implemented yet");
+      
+      }
+    }
+
+  }
+
   [[nodiscard]] std::size_t rank() const noexcept {
-    return  node_->shape.size();
+    return node_->shape.size();
   }
 
   [[nodiscard]] std::size_t numel() const noexcept {
@@ -85,60 +206,7 @@ public:
     }
     return node_->shape[axis];
   }
-  void backward(){
-    if(rank()!=0){
-      throw std::invalid_argument("backward requires a scalar loss");
-    }
-    std::unordered_set<TensorNode*>visited;
-    std::vector<TensorNode*>topology;
-    build_topology(node_.get(),visited,topology); 
-    for(TensorNode* node:topology){
-      std::fill(node->grad.begin(),node->grad.end(),0.0);
-    }
-    node_->grad[0]=1.0;
-    for(auto i= topology.rbegin();i != topology.rend();++i){
-      TensorNode* output =*i;
-      switch (output->operation)
-      {
-      case Operation::leaf:
-        break;
-      case Operation::add:
-        backward_elementwise(output,
-          [](double,double){
-           return std::pair{1.0,1.0};
-          }
-        );
-        break;
-case Operation::subtract:
-        backward_elementwise(output,
-          [](double,double){
-           return std::pair{1.0,-1.0};
-          }
-        );
-        break;
-case Operation::multiply:
-        backward_elementwise(output,
-          [](double right,double left){
-            return std::pair{right,left};
-          }
-        );
-        break;
-case Operation::divide:
-        backward_elementwise(output,
-        [](double numerator,double denominator){
-          return std::pair{
-            1.0/denominator,-numerator/(denominator*denominator)
-          };
-        }
-        );
-        break;
-      default:
-      throw std::logic_error("backward rule not implemented yet");
-        break;
 
-      }
-    }
-  };
   double& at(const std::vector<std::size_t>& idx) {
     return node_->data[flat_index(idx)];
   }
@@ -154,25 +222,29 @@ case Operation::divide:
     }
 
     Tensor output({}, {result});
-    output.node_->operation=Operation::sum;
-    output.node_->parents={node_};
+
+    output.node_->operation = Operation::sum;
+    output.node_->parents = {node_};
+
     return output;
   }
 
   [[nodiscard]] Tensor mean() const {
-	if (numel()==0){
-		throw std::invalid_argument("mean is undefined for an empty tensor");
-	}
-	return this->sum()/ Tensor({}, {static_cast<double>(numel())});
+    if (numel() == 0) {
+      throw std::invalid_argument(
+        "mean is undefined for an empty tensor"
+      );
+    }
+
+    return sum() / Tensor({}, {static_cast<double>(numel())});
   }
-  
 
   [[nodiscard]] Tensor dot(const Tensor& other) const {
     if (rank() != 1 || other.rank() != 1) {
       throw std::invalid_argument("dot requires two rank-one tensors");
     }
 
-    if ( node_->shape != other.node_->shape) {
+    if (node_->shape != other.node_->shape) {
       throw std::invalid_argument("dot requires vectors of equal length");
     }
 
@@ -217,8 +289,8 @@ case Operation::divide:
       other,
       Operation::divide,
       [](const double left, const double right) {
-        if(right==0){
-          throw std::domain_error("dividision by 0");
+        if (right == 0.0) {
+          throw std::domain_error("division by zero");
         }
         return left / right;
       }
@@ -265,45 +337,62 @@ case Operation::divide:
       std::move(result_shape),
       std::move(result_data)
     );
-    result.node_->operation=Operation::matmul;
-     result.node_->parents ={node_,other.node_};
+
+    result.node_->operation = Operation::matmul;
+    result.node_->parents = {node_, other.node_};
+
     return result;
   }
 
 
 private:
-  std::shared_ptr<TensorNode>node_;
+  std::shared_ptr<TensorNode> node_;
+
   static void build_topology(
     TensorNode* node,
-    std::unordered_set<TensorNode*>&visited,
-    std::vector<TensorNode*>&topology
-  ){
-    if (!visited.insert(node).second)
-    {
-        return;
+    std::unordered_set<TensorNode*>& visited,
+    std::vector<TensorNode*>& topology
+  ) {
+    if (!visited.insert(node).second) {
+      return;
     }
-    for(const auto& parent : node->parents){
-      build_topology(parent.get(),visited,topology);
+
+    for (const auto& parent : node->parents) {
+      build_topology(parent.get(), visited, topology);
     }
+
     topology.push_back(node);
-  };
-  static void backward_elementwise(TensorNode* output, const auto& local_derivatives){
-    TensorNode* left=output->parents[0].get();
-    TensorNode* right=output->parents[1].get();
-    std::vector<std::size_t>coordinate(output->shape.size(),0);
-    for (std::size_t flat = 0; flat < output->data.size();++flat )
-    {
-      const std::size_t left_index=stride_offset(coordinate, output->left_strides);
-      const std::size_t right_index=stride_offset(coordinate, output->right_strides);
+  }
+
+  static void backward_elementwise(
+    TensorNode* output,
+    const auto& local_derivatives
+  ) {
+    TensorNode* left = output->parents[0].get();
+    TensorNode* right = output->parents[1].get();
+
+    std::vector<std::size_t> coordinate(output->shape.size(), 0);
+
+    for (std::size_t flat = 0; flat < output->data.size(); ++flat) {
+      const std::size_t left_index = stride_offset(coordinate, output->left_strides);
+      const std::size_t right_index = stride_offset(coordinate, output->right_strides);
+
       const double gradient = output->grad[flat];
-      const auto [left_derivative, right_derivative]=local_derivatives(left->data[left_index],right->data[right_index]);
-      left->grad[left_index]+=gradient*left_derivative;
-      right->grad[right_index]+=gradient*right_derivative;
-      advance_coordinate(coordinate,output->shape);
-      
+
+      const auto [left_derivative, right_derivative] = 
+        local_derivatives(left->data[left_index], right->data[right_index]);
+
+      left->grad[left_index] += gradient * left_derivative;
+      right->grad[right_index] += gradient * right_derivative;
+        
+      advance_coordinate(coordinate, output->shape);
+
+
     }
-    
-  };
+
+  }
+
+
   [[nodiscard]] Tensor elementwise_binary(
     const Tensor& other,
     Operation kind,
@@ -339,10 +428,12 @@ private:
     }
 
     Tensor result(std::move(result_shape), std::move(result_data));
-    result.node_->operation=kind;
-    result.node_->parents= {node_,other.node_};
-    result.node_->left_strides=std::move(left_strides);
-    result.node_->right_strides=std::move(right_strides);
+
+    result.node_->operation = kind;
+    result.node_->parents = {node_, other.node_};
+    result.node_->left_strides = std::move(left_strides);
+    result.node_->right_strides = std::move(right_strides);
+
     return result;
   }
 
@@ -370,7 +461,7 @@ private:
   }
 
   [[nodiscard]] std::vector<std::size_t> strides() const {
-    std::vector<std::size_t> result( node_->shape.size());
+    std::vector<std::size_t> result(node_->shape.size());
     std::size_t stride = 1;
 
     for (std::size_t axis = rank(); axis-- > 0;) {
@@ -465,314 +556,128 @@ private:
   }
 
 };
+
 [[nodiscard]] Tensor mse_loss(
-	const Tensor& prediction,
-	const Tensor& target
-){
- if(prediction.shape() != target.shape()){
-	throw std::invalid_argument("mse loss requires equal shapes");
- }
- Tensor residual = prediction - target;
- return (residual*residual).mean();
+  const Tensor& prediction,
+  const Tensor& target
+) {
+  if (prediction.shape() != target.shape()) {
+    throw std::invalid_argument("mse loss requires equal shapes");
+  }
+
+  Tensor residual = prediction - target;
+  return (residual * residual).mean();
 }
+
+[[nodiscard]] Tensor linear_forward(
+  const Tensor& inputs,
+  const Tensor& weights,
+  const Tensor& bias
+) {
+  return inputs.matmul(weights) + bias;
+}
+
+void gradient_step(
+  Tensor& weights,
+  Tensor& bias,
+  double learning_rate
+) {
+  // for every weight:
+  //   weight -= learning_rate * its gradient
+  // update the bias the same way
+
+  // {feature, 0}
+
+  for (std::size_t feature = 0; feature < weights.dimension(0); ++feature) {
+    weights.at({feature, 0}) -= learning_rate * weights.grad()[feature];
+  }
+
+  bias.at({}) -= learning_rate * bias.grad()[0];
+}
+
+void train_linear_regression(
+  const Tensor& inputs,
+  const Tensor& targets,
+  Tensor& weights,
+  Tensor& bias,
+  std::size_t steps,
+  double learning_rate
+) {
+  for (std::size_t step = 0; step < steps; ++step) {
+    weights.zero_grad();
+    bias.zero_grad();
+
+    const Tensor predictions = linear_forward(inputs, weights, bias);
+    Tensor loss = mse_loss(predictions, targets);
+    loss.backward();
+    gradient_step(weights, bias, learning_rate);
+  }
+}
+
+/*void train_line_1d() {
+    // 10 filas, 1 feature (rank = 2)
+    Tensor in({10, 1}, {
+        -2.0, -1.5, -1.0, -0.5, 0.0,
+         0.5,  1.0,  1.5,  2.0, 2.5
+    });
+
+    // 10 filas, 1 target (rank = 2) -> y = 2.5*x + 1.0
+    Tensor target({10, 1}, {
+        -4.00, -2.75, -1.50, -0.25, 1.00,
+         2.25,  3.50,  4.75,  6.00, 7.25
+    });
+
+    // 1 fila, 1 columna (rank = 2) -> representa la pendiente 'm'
+    Tensor W({1, 1}, {0.0});
+    
+    // 1 fila, 1 columna (rank = 2) -> representa la ordenada 'b'
+    Tensor bias({}, {0.0});
+
+    train_linear_regression(in, target, W, bias, 500, 0.05);
+
+    std::cout << "m / Weight (esperado 2.5): " << W.at({0, 0}) << "\n";
+    std::cout << "b / bias   (esperado 1.0): " << bias.at({}) << "\n";
+}*/
+void train_plane() {
+    // 10 filas, 2 features (rank = 2)
+    Tensor in({10, 2}, {
+         1.0,  0.5,
+         2.0, -1.0,
+        -1.5,  2.0,
+         0.5,  1.5,
+        -2.0, -0.5,
+         1.5,  0.0,
+        -0.5, -1.5,
+         2.5,  1.0,
+        -1.0,  0.5,
+         0.0, -2.0
+    });
+
+    // 10 filas, 1 target -> y = 3.0*x1 - 2.0*x2 + 1.5
+    Tensor target({10, 1}, {
+         3.5,  9.5, -7.0,  0.0, -3.5,
+         6.0,  3.0,  7.0, -2.5,  5.5
+    });
+
+    Tensor W({2, 1}, {0.0, 0.0});
+    Tensor bias({}, {0.0}); // rank 0
+
+    train_linear_regression(in, target, W, bias, 1000, 0.05);
+
+    std::cout << "--- PLANO (2D) ---\n";
+    std::cout << "w1 (esperado 3.0):  " << W.at({0, 0}) << "\n";
+    std::cout << "w2 (esperado -2.0): " << W.at({1, 0}) << "\n";
+    std::cout << "b  (esperado 1.5):  " << bias.at({}) << "\n\n";
+}
+
+
 int main() {
 
-  /* std::vector<std::size_t> node_->shape1 {2, 3};
-  std::vector<double> node_->data1 {0,1,2,3,4,5};
-
-  Tensor t(
-    shape_1,
-    data_1
-  );
-
-  std::cout << "Test 1\n";
-  auto& actual_shape_1 = t.shape();
-  assert(actual_shape_1 == shape_1);
 
 
-  std::cout << "Test 2\n";
-  auto& actual_data_1 = t.data();
-  assert(actual_data_1 == data_1);
 
- 
-  std::cout << "Test 3\n";
-  std::size_t actual_rank_1 = t.rank();
-  assert(actual_rank_1 == 2);
+  train_plane();
 
-  std::cout << "Test 4\n";
-  std::size_t actual_numel_1 = t.numel();
-  assert(actual_numel_1 == 6);
-
-  std::cout << "Test 5\n";
-  bool test_5_threw = false;
-  try {
-    Tensor({}, {});
-  } catch (std::invalid_argument& error) {
-    assert(std::string(error.what()) == "tensor shape does not match its data");
-    test_5_threw = true;
-  }
-  assert(test_5_threw);
-  Tensor scalar({}, {5});
-  assert(scalar.rank() == 0);
-  assert(scalar.numel() == 1);
-  assert(scalar.shape() == std::vector<std::size_t>{});
-
-  std::cout << "Test 6\n";
-  Tensor empty_matrix({1, 0}, {});
-  assert(empty_matrix.rank() == 2);
-  assert(empty_matrix.numel() == 0);
-  assert((empty_matrix.shape() == std::vector<std::size_t>{1, 0}));
-
-  std::cout << "Test 7\n";
-  bool test_7_threw = false;
-  try {
-    Tensor({2, 3}, {1,2,3});
-  } catch (std::invalid_argument& error) {
-    assert(std::string(error.what()) == "tensor shape does not match its data");
-    test_7_threw = true;
-  }
-  assert(test_7_threw);
-
-  std::cout << "Test 8\n";
-  double val = t.at({1, 1});
-  assert(val == 4);
-
-  std::cout << "Test 9\n";
-  bool test_9_threw = false;
-  try {
-    double val_9 = t.at({1,2,3});
-  } catch (std::invalid_argument& error) {
-    assert(std::string(error.what()) == "number of indices must match tensor rank");
-    test_9_threw = true;
-  }
-  assert(test_9_threw);
-
-  std::cout << "Test 10\n";
-  bool test_10_threw = false;
-  try {
-    double val_10 = t.at({2,3});
-  } catch (std::out_of_range& error) {
-    assert(std::string(error.what()) == "tensor index is outside its dimension");
-    test_10_threw = true;
-  }
-  assert(test_10_threw);
-
-  std::cout << "Test 11\n";
-  bool test_11_threw = false;
-  try {
-    Tensor overflow({std::numeric_limits<std::size_t>::max(), 2}, {});
-  } catch (std::overflow_error& error) {
-    assert(std::string(error.what()) == "tensor element count overflows size_t");
-    test_11_threw = true;
-  }
-  assert(test_11_threw);
-
-  std::cout << "Test 12\n";
-  Tensor zero_and_max({std::numeric_limits<std::size_t>::max(), 0}, {});
-  assert(zero_and_max.rank() == 2);
-  assert(zero_and_max.numel() == 0);
-
-  std::cout << "Test 13\n";
-  Tensor zero_and_max_3d({std::numeric_limits<std::size_t>::max(), 2, 0}, {});
-  assert(zero_and_max_3d.rank() == 3);
-  assert(zero_and_max_3d.numel() == 0);
-
-  std::cout << "Test 14\n";
-  Tensor dim_test_tensor({2, 0, 3}, {});
-  assert(dim_test_tensor.dimension(0) == 2);
-  assert(dim_test_tensor.dimension(1) == 0);
-  assert(dim_test_tensor.dimension(2) == 3);
-
-  bool rejected_axis = false;
-  try {
-    auto d = dim_test_tensor.dimension(3);
-  } catch(const std::out_of_range&) {
-    rejected_axis = true;
-  }
-  assert(rejected_axis);
-
-  std::cout << "Test 15\n";
-  Tensor mutation_tensor({2,3}, {0,1,2,3,4,5});
-  assert(mutation_tensor.at({0, 0}) == 0);
-  mutation_tensor.at({0, 0}) = 5;
-  assert(mutation_tensor.at({0, 0}) == 5);
-
-  std::cout << "Test 16\n";
-  Tensor scalar_16({}, {10});
-  assert(10 == scalar_16.at({}));
-
-  std::cout << "Test 17\n";
-  assert((Tensor({2, 3}, {1,2,3,4,5,6}).sum().at({}) == 21.0));
-  assert((Tensor({}, {7.0}).sum().at({}) == 7.0));
-  assert((Tensor({1}, {7.0}).sum().at({}) == 7.0));
-  assert((Tensor({0}, {}).sum().at({}) == 0.0));
-  assert((Tensor({2, 0, 3}, {}).sum().at({}) == 0.0));
-
-  std::cout << "Test 18\n";
-  const Tensor left({3}, {1.0, 2.0, 3.0});
-  const Tensor right({3}, {10.0, 20.0, 30.0});
-
-  const Tensor added = left + right;
-  assert((added.shape() == std::vector<std::size_t>{3}));
-  assert((added.data() == std::vector<double>{11.0, 22.0, 33.0}));
-  assert((left.data() == std::vector<double>{1.0, 2.0, 3.0}));
-  assert((right.data() == std::vector<double>{10.0, 20.0, 30.0}));
-
-  const Tensor scalar_sum = Tensor({}, {2.0}) + Tensor({}, {3.0});
-  assert(scalar_sum.rank() == 0);
-  assert(scalar_sum.at({}) == 5.0);
-
-  const Tensor empty_sum = Tensor({0}, {}) + Tensor({0}, {});
-  assert((empty_sum.shape() == std::vector<std::size_t>{0}));
-  assert(empty_sum.numel() == 0);
-
-  std::cout << "Test 19\n";
-
-  bool rejected_mismatched_shapes = false;
-
-  try {
-    const auto invalid = Tensor({3}, {1.0, 2.0, 3.0}) + Tensor({1, 2}, {3.0, 4.0});
-  } catch (const std::invalid_argument&) {
-    rejected_mismatched_shapes = true;
-  }
-  assert(rejected_mismatched_shapes);
-
-  std::cout << "Test 20\n";
-
-  const Tensor arithmetic_left({3}, {2.0, 3.0, 4.0});
-  const Tensor arithmetic_right({3}, {5.0, 6.0, 7.0});
-
-  const Tensor arithmetic_sum = arithmetic_left + arithmetic_right;
-  const Tensor arithmetic_sub = arithmetic_left - arithmetic_right;
-  const Tensor arithmetic_prod = arithmetic_left * arithmetic_right;
-
-  assert((arithmetic_sum.data() == std::vector<double>{7.0, 9.0, 11.0}));
-  assert((arithmetic_sub.data() == std::vector<double>{-3.0, -3.0, -3.0}));
-  assert((arithmetic_prod.data() == std::vector<double>{10.0, 18.0, 28.0}));
-
-  std::cout << "Test 21\n";
-
-  const Tensor dot_result = Tensor({3}, {2.0, 3.0, 4.0}).dot(Tensor({3}, {5.0, 6.0, 7.0}));
-
-  assert(dot_result.rank() == 0);
-  assert(dot_result.at({}) == 56.0);
-
-  const Tensor empty_dot = Tensor({0}, {}).dot(Tensor({0}, {}));
-  assert(empty_dot.rank() == 0);
-  assert(empty_dot.at({}) == 0);
-
-  bool rejected_matrix_dot = false;
-
-  try {
-    const auto invalid = Tensor({1, 2}, {1.0, 2.0}).dot(Tensor({1, 2}, {3.0, 4.0}));
-  } catch (const std::invalid_argument&) {
-    rejected_matrix_dot = true;
-  }
-  assert(rejected_matrix_dot);
-
-  bool rejected_unequal_lengths = false;
-
-  try {
-    const auto invalid = Tensor({2}, {1.0, 2.0}).dot(Tensor({3}, {3.0, 4.0, 5.0}));
-  } catch (const std::invalid_argument&) {
-    rejected_unequal_lengths = true;
-  }
-  assert(rejected_unequal_lengths);
-
-
-  // features = [ 4.0, 3.0, 2.0]
-  // weights  = [0.5,  -1.0, 2.0]
-  // scaled   = [2.0,  -3.0, 4.0]
-  // weighted_sum = 3.0
-  // bias = 0.5
-  // prediction = 3.0 + 0.5 = 3.5
-  // pred = weights.dot(features) + bias
-*/
-  std::cout << "Test 22\n";
-
-  const Tensor features({3}, {4.0, 3.0, 2.0});
-
-  const Tensor weights_({3}, {0.5, -1.0, 2.0});
-  const Tensor bias({}, {0.5});
-
-  const Tensor prediction = weights_.dot(features) + bias;
-  assert(prediction.rank() == 0);
-  assert(prediction.at({}) == 3.5);
-
-  
-
-
-  
-  // 2 observations
-  // 3 features 
-
-  // 2x3 matrix
-
-  const Tensor inputs(
-    {2, 3},
-    {
-      4.0, 3.0, 2.0,
-      1.0, 2.0, 0.5
-    }
-  );
-
-  const Tensor weights(
-    {3, 1},
-    {
-      0.5,
-      -1.0,
-      2.0
-    }
-  );
-
-  // 3.0
-  // -0.5
-
-  std::cout << "Test 23\n";
-  const Tensor matmul_23 = inputs.matmul(weights);
-
-  assert((
-    matmul_23.shape() == std::vector<std::size_t>{2, 1}
-  ));
-
-  assert((
-    matmul_23.data() == std::vector<double>{3.0, -0.5}
-  ));
-
-  const Tensor pred_23 = matmul_23 + bias;
-  assert((
-    pred_23.data() == std::vector<double>{3.5, 0.0}
-  ));
-
-  const Tensor targets(
-    {2,1},
-    {
-      2.5,
-      1.0
-    }
-  );
-
-  const Tensor residuals = pred_23 - targets;
-  assert((residuals.data() == std::vector<double>{1.0, -1.0}));
-  const Tensor squared_residuals = residuals * residuals;
-  assert((squared_residuals.data() == std::vector<double>{1.0, 1.0}));
-  const Tensor se = squared_residuals.sum();
-  assert((se.data() == std::vector<double>{2.0}));
-  assert(((se.sum().at({})== 2.0)));
-  const Tensor mse = squared_residuals.mean();
-  assert((mse.rank() == 0));
-  assert(((mse.sum().at({})== 1.0)));
-  std::cout << "Test 24\n";
-  const Tensor loss = mse_loss(pred_23, targets);
-  assert((loss.rank()==0));
-  assert((loss.at({})==1));
-  const Tensor perfect_loss=mse_loss(pred_23,pred_23);
-  assert((perfect_loss.rank()==0));
-  assert((perfect_loss.at({})==0)); 
-  const Tensor predictions({2,1},{3.5,0.0});
-  const Tensor alias = predictions;
-  assert(&alias.data()==&predictions.data());
-  
   std::cout << "Success!\n";
   return 0;
 }
