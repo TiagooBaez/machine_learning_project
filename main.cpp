@@ -10,7 +10,11 @@
 #include <memory>
 #include <utility>
 #include <unordered_set>
-
+#include <cmath>
+#include <ios>
+#include <iomanip>
+#include <random>
+#include "load_mnist.hpp"
 enum class Operation {
   leaf,
   add,
@@ -18,7 +22,10 @@ enum class Operation {
   multiply,
   divide,
   sum,
-  matmul
+  matmul,
+  relu,
+  sigmoid,
+  tanh
 };
 
 struct TensorNode {
@@ -75,7 +82,7 @@ public:
     return node_->shape;
   }
 
-  [[nodiscard]] const std::vector<double>& data() const noexcept {
+  [[nodiscard]]  std::vector<double>& data() noexcept {
     return node_->data;
   }
 
@@ -183,6 +190,24 @@ public:
 
           break;
         }
+        case Operation::relu:{
+          backward_unary(output,[](double input,double output){
+            return input>0.0?1.0:0.0;
+          });
+          break;
+        }
+        case Operation::sigmoid:{
+          backward_unary(output,[](double ,double output){
+            return output*(1.0-output);
+          });
+          break;
+        }
+        case Operation::tanh:{
+          backward_unary(output,[](double input,double output){
+            return 1.0-output*output;
+          });
+          break;
+        }
 
         default:
           throw std::logic_error("backward rule not implemented yet");
@@ -228,7 +253,21 @@ public:
 
     return output;
   }
-
+  [[nodiscard]] Tensor relu()const {
+    Tensor result = elementwise_unary(Operation::relu,[](double value){
+      return std::max(0.0 ,value);});
+    return elementwise_unary(Operation::relu,[](double value){
+      return std::max(0.0 ,value);
+    });
+  }
+  [[nodiscard]] Tensor sigmoid()const{
+    return elementwise_unary(Operation::sigmoid, [](double value){
+      return 1.0/(1.0 + std::exp(-value));
+    });
+  }
+  [[nodiscard]] Tensor tanh()   const{
+    return elementwise_unary(Operation::tanh, [](double value){return std::tanh(value);});
+  }
   [[nodiscard]] Tensor mean() const {
     if (numel() == 0) {
       throw std::invalid_argument(
@@ -436,7 +475,23 @@ private:
 
     return result;
   }
-
+  static void backward_unary(TensorNode* output, const auto & local_derivate){
+    TensorNode* input = output->parents[0].get();
+    for(std::size_t ind =0; ind<output->data.size(); ++ind){
+      input->grad[ind]+=output->grad[ind]*local_derivate(input->data[ind],output->data[ind]);
+    }
+  }
+  [[nodiscard]] Tensor elementwise_unary  (
+    Operation kind,
+    const auto& operation
+  )const {
+    std::vector<double>result_data(numel());
+    std::transform(node_->data.begin(),node_->data.end(),result_data.begin(),operation);
+    Tensor result(node_->shape, std::move(result_data));
+    result.node_->operation=kind;
+    result.node_->parents={node_};
+    return result;
+  };
   [[nodiscard]] static std::size_t stride_offset(
     const std::vector<std::size_t>& coordinate,
     const std::vector<std::size_t>& effective_strides
@@ -568,7 +623,66 @@ private:
   Tensor residual = prediction - target;
   return (residual * residual).mean();
 }
+class Linear{
+  public:
+  Linear(
+    std::size_t in_features,
+    std::size_t out_features,
+    std::mt19937& random
+  ):weight_(random_weights(in_features,out_features,random)),bias_({out_features},std::vector<double>(out_features,0)){}
+  [[nodiscard]] Tensor forward(const Tensor& inputs)const{
+    return inputs.matmul(weight_)+ bias_;}
+  [[nodiscard]]std::vector<Tensor>parameters()const{
+    return {weight_,bias_};
+  };
+  private:
+  [[nodiscard]] static Tensor random_weights(
+    std::size_t in_features,
+    std::size_t out_features,
+    std::mt19937& random
+  ){
+    const double limit = 1.0/std::sqrt(static_cast<double>(in_features));
+    std::uniform_real_distribution<double>distribution(-limit,limit);
+    std::vector<double>values(in_features*out_features);
+    for (double& value: values){
+      value= distribution(random);
 
+    }
+    return Tensor({in_features,out_features},std::move(values));
+  }
+    Tensor weight_;
+    Tensor bias_;
+};
+  struct Tanh{
+    [[nodiscard]]  Tensor forward(const Tensor& inputs)const{
+      return inputs.tanh();
+    }
+  };
+  class  MLP{
+    public:
+    MLP(
+      std::size_t in_features,
+      std::size_t hidden_features,
+      std::size_t out_features,
+      std::mt19937& random
+    ):hidden_(in_features,hidden_features,random),
+      output_(hidden_features,out_features,random){}
+    [[nodiscard]] Tensor forward(const Tensor& inputs)const{
+      const Tensor hidden = activation_.forward(hidden_.forward(inputs));
+      return output_.forward(hidden);
+    }
+    [[nodiscard]]std::vector<Tensor>parameters(){
+      std::vector<Tensor>result=hidden_.parameters();
+      const std::vector<Tensor>output=output_.parameters();
+      result.insert(result.end(),output.begin(),output.end());
+      return result; 
+    }
+    private:
+    Linear hidden_;
+    Tanh activation_;
+    Linear output_;
+
+  }; 
 [[nodiscard]] Tensor linear_forward(
   const Tensor& inputs,
   const Tensor& weights,
@@ -578,22 +692,14 @@ private:
 }
 
 void gradient_step(
-  Tensor& weights,
-  Tensor& bias,
+  std::vector<Tensor>& parameters,
   double learning_rate
-) {
-  // for every weight:
-  //   weight -= learning_rate * its gradient
-  // update the bias the same way
-
-  // {feature, 0}
-
-  for (std::size_t feature = 0; feature < weights.dimension(0); ++feature) {
-    weights.at({feature, 0}) -= learning_rate * weights.grad()[feature];
+) {for(Tensor& parameter:parameters){
+  for(std::size_t index =0;index<parameter.numel();++index){
+  parameter.data()[index]-=learning_rate * parameter.grad()[index];
   }
-
-  bias.at({}) -= learning_rate * bias.grad()[0];
-}
+  }
+  }
 
 void train_linear_regression(
   const Tensor& inputs,
@@ -610,74 +716,57 @@ void train_linear_regression(
     const Tensor predictions = linear_forward(inputs, weights, bias);
     Tensor loss = mse_loss(predictions, targets);
     loss.backward();
-    gradient_step(weights, bias, learning_rate);
+    std::vector<Tensor>parameters{weights,bias};
+    gradient_step(parameters, learning_rate);
   }
 }
-
-/*void train_line_1d() {
-    // 10 filas, 1 feature (rank = 2)
-    Tensor in({10, 1}, {
-        -2.0, -1.5, -1.0, -0.5, 0.0,
-         0.5,  1.0,  1.5,  2.0, 2.5
-    });
-
-    // 10 filas, 1 target (rank = 2) -> y = 2.5*x + 1.0
-    Tensor target({10, 1}, {
-        -4.00, -2.75, -1.50, -0.25, 1.00,
-         2.25,  3.50,  4.75,  6.00, 7.25
-    });
-
-    // 1 fila, 1 columna (rank = 2) -> representa la pendiente 'm'
-    Tensor W({1, 1}, {0.0});
-    
-    // 1 fila, 1 columna (rank = 2) -> representa la ordenada 'b'
-    Tensor bias({}, {0.0});
-
-    train_linear_regression(in, target, W, bias, 500, 0.05);
-
-    std::cout << "m / Weight (esperado 2.5): " << W.at({0, 0}) << "\n";
-    std::cout << "b / bias   (esperado 1.0): " << bias.at({}) << "\n";
-}*/
-void train_plane() {
-    // 10 filas, 2 features (rank = 2)
-    Tensor in({10, 2}, {
-         1.0,  0.5,
-         2.0, -1.0,
-        -1.5,  2.0,
-         0.5,  1.5,
-        -2.0, -0.5,
-         1.5,  0.0,
-        -0.5, -1.5,
-         2.5,  1.0,
-        -1.0,  0.5,
-         0.0, -2.0
-    });
-
-    // 10 filas, 1 target -> y = 3.0*x1 - 2.0*x2 + 1.5
-    Tensor target({10, 1}, {
-         3.5,  9.5, -7.0,  0.0, -3.5,
-         6.0,  3.0,  7.0, -2.5,  5.5
-    });
-
-    Tensor W({2, 1}, {0.0, 0.0});
-    Tensor bias({}, {0.0}); // rank 0
-
-    train_linear_regression(in, target, W, bias, 1000, 0.05);
-
-    std::cout << "--- PLANO (2D) ---\n";
-    std::cout << "w1 (esperado 3.0):  " << W.at({0, 0}) << "\n";
-    std::cout << "w2 (esperado -2.0): " << W.at({1, 0}) << "\n";
-    std::cout << "b  (esperado 1.5):  " << bias.at({}) << "\n\n";
+void train_xor(){
+const Tensor inputs({4,2},
+{//A    B
+  0.0,  0.0,
+  0.0, 1.0,
+  1.1, 0.0,
+  1.1, 1.1});
+const Tensor target({4,1},{0.0,1.0,1.0,0.0});
+std::mt19937 random(42);
+MLP model(2,1,1,random);
+std::vector<Tensor>Parameters=model.parameters();
+const double initial_loss= mse_loss(model.forward(inputs),target).at({});
+for(std::size_t step = 0;step<5000;++step){
+  for(Tensor& Parameter :Parameters){
+    Parameter.zero_grad();
+  }
+  const Tensor predictions = model.forward(inputs);
+  Tensor loss = mse_loss(predictions,target);
+  loss.backward();
+  gradient_step(Parameters,0.1);
 }
+const Tensor predictions = model.forward(inputs);
+std::cout<<std::fixed<<std::setprecision(3);
+std::cout<<"Loss: "<<initial_loss<<" -> "
+         <<mse_loss(predictions,target).at({})
+         <<"\n";
+std::cout<<"a b predicion target\n";
+for (std::size_t row =0;row<inputs.dimension(0);++row){
+  std::cout<<inputs.at({row,0})<<" "
+           <<inputs.at({row,1})<<" "
+           <<predictions.at({row,0})
+           <<target.at({row,0})
+           <<"\n";
+}
+};
 
-
+void train_mnist(){
+  
+}
 int main() {
 
+  std::string path_labels="C:/proyectos_cpp/estructura_de_datos/mnist_data/train-labels-idx1-ubyte";
+  std::string path_images="C:/proyectos_cpp/estructura_de_datos/mnist_data/train-images-idx3-ubyte";
 
 
 
-  train_plane();
-
+  train_xor();
   std::cout << "Success!\n";
   return 0;
 }

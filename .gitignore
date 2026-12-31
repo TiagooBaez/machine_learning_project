@@ -6,3 +6,4 @@
 .autograd.cpp
 # Configuración local de VS Code
 .vscode/
+mnist_data/
