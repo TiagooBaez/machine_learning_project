@@ -757,12 +757,15 @@ for (std::size_t row =0;row<inputs.dimension(0);++row){
 };
 
 void train_mnist(){
-  
+  std::string path_labels="C:/proyectos_cpp/estructura_de_datos/mnist_data/train-labels-idx1-ubyte";
+  std::string path_images="C:/proyectos_cpp/estructura_de_datos/mnist_data/train-images-idx3-ubyte";
+  MnistReader preview(path_images,path_labels);
+  MnistBatch batch=preview.read_batch(1);
+  const Tensor image({1,784},std::move(sample.pixels));
 }
 int main() {
 
-  std::string path_labels="C:/proyectos_cpp/estructura_de_datos/mnist_data/train-labels-idx1-ubyte";
-  std::string path_images="C:/proyectos_cpp/estructura_de_datos/mnist_data/train-images-idx3-ubyte";
+  
 
 
 
