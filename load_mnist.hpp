@@ -8,14 +8,16 @@
 #include <string>
 #include <utility>
 #include <vector>
-
+//a batch is a group of examples processed together in one forward/backward
+//pass before updating the model parameters. The grad is averaged over the batch,
+//which helps to stabilize the training process and improve generalization.
 struct MnistBatch {
   std::vector<double> pixels;
   std::vector<std::size_t> labels;
 };
 
 class MnistReader {
-public:
+public://we made the constructor
   MnistReader(const std::string& images, const std::string& labels)
     : images_(images, std::ios::binary), labels_(labels, std::ios::binary) {
     if (!images_) throw std::runtime_error("Cannot open " + images + ". Run bash scripts/download-mnist.sh, then ./main from the repo root.");
@@ -30,7 +32,8 @@ public:
         rows != 28 || columns != 28 || label_count != remaining_)
       throw std::runtime_error("invalid MNIST headers");
   }
-
+ //reads a batch of images and labels from the MNIST dataset, 
+ //normalizes the pixel values to the range [0, 1], and returns them as a MnistBatch struct.
   [[nodiscard]] MnistBatch read_batch(std::size_t batch_size) {
     if (batch_size == 0)
       throw std::invalid_argument("batch size must be positive");
@@ -54,6 +57,7 @@ public:
   }
 
 private:
+//this static funtion does 
   [[nodiscard]] static std::uint32_t read_u32(std::istream& file) {
     unsigned char bytes[4];
     if (!file.read(reinterpret_cast<char*>(bytes), 4))

@@ -15,6 +15,8 @@
 #include <iomanip>
 #include <random>
 #include "load_mnist.hpp"
+//records which operation created this node, so backward()
+//knows which derivate rule to apply to its parents
 enum class Operation {
   leaf,
   add,
@@ -25,9 +27,14 @@ enum class Operation {
   matmul,
   relu,
   sigmoid,
-  tanh
+  tanh,
+  exp,
+  sum_col,
+  log
 };
-
+//One node in the computation graph. Holds the tensor´s shape, values
+//and gradients, plus how it was created (operation + parents)so that
+//backward() can compute the gradients of its parents.
 struct TensorNode {
   std::vector<std::size_t> shape;
   std::vector<double> data;
@@ -35,7 +42,8 @@ struct TensorNode {
 
   Operation operation = Operation::leaf;
   std::vector<std::shared_ptr<TensorNode>> parents;
-
+  //Only used by binary operations with broadcasting:how to step
+  //through each parent's data when shapes  dont match exactly
   std::vector<std::size_t> left_strides;
   std::vector<std::size_t> right_strides;
 };
@@ -43,6 +51,7 @@ struct TensorNode {
 
 class Tensor {
 public:
+//constructor
   Tensor(
     std::vector<std::size_t> shape,
     std::vector<double> data
@@ -85,15 +94,49 @@ public:
   [[nodiscard]]  std::vector<double>& data() noexcept {
     return node_->data;
   }
-
+//this function returns a reference to the gradient vector of the tensor, allowing access to the gradients computed during backpropagation.
   [[nodiscard]] const std::vector<double>& grad() const noexcept {
     return node_->grad;
   }
-
+  [[nodiscard]] Tensor log()const{
+    return elementwise_unary(Operation::log,
+    [](double value){
+      if(!std::isfinite(value)|| value <=0 ){
+        throw std::domain_error("log is undefined for non-positive values");
+      }
+      return std::log(value); 
+    });
+  }
+//this function sets all gradients to zero, preparing the tensor for a new backward pass.
   void zero_grad() {
     std::fill(node_->grad.begin(), node_->grad.end(), 0.0);
   }
-
+  [[nodiscard]] Tensor exp()const{
+    return elementwise_unary(
+      Operation::exp,
+      [](double value) {
+        return std::exp(value);
+      }
+    );
+  }
+  //This funtion does not support broadcasting, it only sums along the first axis (rows) of a rank-two tensor.
+  [[nodiscard]] Tensor sum_col()const{
+    if(rank()!=2){
+      throw std::invalid_argument("sum_col requires a rank-two tensor");
+    }
+    const std::size_t rows=node_->shape[0];
+    const std::size_t cols=node_->shape[1];
+    std::vector<double>result_data(rows,0.0);
+    for(std::size_t row=0;row<rows;++row){
+      for(std::size_t col=0;col<cols;++col){
+        result_data[row]+=at({row,col});
+      }
+    }
+    Tensor result({rows, 1}, std::move(result_data));
+    result.node_->operation=Operation::sum_col;
+    result.node_->parents={node_};
+    return result;
+  }
   void backward() {
     if (rank() != 0) {
       throw std::invalid_argument("backward requires a scalar loss");
@@ -125,6 +168,28 @@ public:
             }
           );
           break;
+        case Operation::sum_col:{
+          TensorNode* input = output->parents[0].get();
+          const std::size_t rows = input->shape[0];
+          const std::size_t cols = input->shape[1];
+
+          for (std::size_t row = 0; row < rows; ++row) {
+            for (std::size_t col = 0; col < cols; ++col) {
+              std::size_t index =row*cols + col;
+              input->grad[index] += output->grad[row];
+            }
+          }
+
+          break;
+        }
+        case Operation::log:{
+          backward_unary(output, []
+            (double input,double ){ 
+              return 1.0/input;
+            }
+          );
+          break;
+        }
 
         case Operation::subtract:
           backward_elementwise(
@@ -205,6 +270,12 @@ public:
         case Operation::tanh:{
           backward_unary(output,[](double input,double output){
             return 1.0-output*output;
+          });
+          break;
+        }
+        case Operation::exp:{
+          backward_unary(output,[](double input,double output){
+            return output;
           });
           break;
         }
@@ -653,6 +724,17 @@ class Linear{
     Tensor weight_;
     Tensor bias_;
 };
+  struct Sigmoid{
+    [[nodiscard]] Tensor forward(const Tensor& inputs)const{
+      return inputs.sigmoid();
+    }
+  };
+  struct Relu{
+    [[nodiscard]] Tensor forward(const Tensor& inputs)const{
+      return inputs.relu();
+    }
+  };
+  
   struct Tanh{
     [[nodiscard]]  Tensor forward(const Tensor& inputs)const{
       return inputs.tanh();
@@ -668,7 +750,7 @@ class Linear{
     ):hidden_(in_features,hidden_features,random),
       output_(hidden_features,out_features,random){}
     [[nodiscard]] Tensor forward(const Tensor& inputs)const{
-      const Tensor hidden = activation_.forward(hidden_.forward(inputs));
+      const Tensor hidden = activation_sigmoid.forward(hidden_.forward(inputs));
       return output_.forward(hidden);
     }
     [[nodiscard]]std::vector<Tensor>parameters(){
@@ -679,8 +761,10 @@ class Linear{
     }
     private:
     Linear hidden_;
-    Tanh activation_;
+    Tanh activation_tanh;
     Linear output_;
+    Relu activation_relu;
+    Sigmoid activation_sigmoid;
 
   }; 
 [[nodiscard]] Tensor linear_forward(
@@ -755,21 +839,145 @@ for (std::size_t row =0;row<inputs.dimension(0);++row){
            <<"\n";
 }
 };
+[[nodiscard]]Tensor cross_entropy_loss(
+  const Tensor& probab,
+  const std::vector<std::size_t>& labels 
+){
+  Tensor targets(probab.shape(),std::vector<double>(probab.numel(),0.0));
+  for(std::size_t row = 0; row< labels.size(); ++row){
+    targets.at({row,labels[row]})=1;
+  }
+  const Tensor log_probab=probab.log();
+  const Tensor negative({},{-1.0});
+  const Tensor class_losses = targets * log_probab;
+  const Tensor selected_losses = class_losses* targets;
+  const Tensor sum_losses = selected_losses.sum();
+  const double image_count = static_cast<double>(labels.size());
+  const Tensor batch_size({},{image_count});
+  const Tensor mean_loss= sum_losses  / batch_size;
+  return mean_loss * negative;
+}
+[[nodiscard]]Tensor softmax (const Tensor& scores){
+  const Tensor positiv=scores.exp();
+  const Tensor sum=positiv.sum_col();
+  return positiv/sum;
+}
+[[nodiscard]] std::size_t count_correct(
+    const Tensor& scores,
+    const std::vector<std::size_t>& labels
+) {
+    if (scores.rank() != 2) {
+        throw std::invalid_argument("count_correct expects a rank-2 tensor");
+    }
+    if (scores.dimension(0) != labels.size()) {
+        throw std::invalid_argument("Number of labels must match batch size");
+    }
+
+    const std::size_t num_classes = scores.dimension(1);
+    if (num_classes == 0) {
+        throw std::invalid_argument("scores must have at least one class");
+    }
+    std::size_t correct = 0;
+    for (std::size_t row = 0; row < labels.size(); ++row) {   // 2. Una imagen por vez
+        std::size_t predicted = 0;                 // 3. Asume provisoriamente que gana el 0
+
+        for (std::size_t digit = 1; digit < 10; ++digit) {    // 4. Compara contra 1..9
+            if (scores.at({row, digit}) > scores.at({row, predicted})) {
+                predicted = digit;                 // Si este puntaje es mayor, pasa a ser el ganador
+            }
+        }
+
+        if (predicted == labels[row]) {            // 5. Recién al final: ¿el ganador coincide con el real?
+            ++correct;
+        }
+    }
+   
+        
+        
+        
+    
+    return correct;
+}
+
 
 void train_mnist(){
+  //we are still using the training set for previewing and training, but we will use the test set for evaluation.
   std::string path_labels="C:/proyectos_cpp/estructura_de_datos/mnist_data/train-labels-idx1-ubyte";
   std::string path_images="C:/proyectos_cpp/estructura_de_datos/mnist_data/train-images-idx3-ubyte";
+
   MnistReader preview(path_images,path_labels);
+  MnistBatch sample=preview.read_batch(1);
   MnistBatch batch=preview.read_batch(1);
+
   const Tensor image({1,784},std::move(sample.pixels));
-}
+  
+  std::mt19937 random(42);
+//we initialize the model with 784 input features (28x28 pixels), 
+//15 hidden features, and 10 output features (digits 0-9).
+  MLP model(784,15,10,random);
+//here we perform a forward pass of the model using the input image, obtaining the raw scores for each digit class.
+  const Tensor scores = model.forward(image);
+//herer we apply softmax to scores
+  const Tensor probailities= softmax(scores);
+  //we print the correct digit 
+  std::cout<<"Correct digit: "<<sample.labels[0]<<"\n";
+
+  for(std::size_t digit = 0;digit<10;++digit){
+    std::cout<<"Score for "<<digit<<": "<<scores.at({0,digit})<<" (Positive: "<<probailities.at({0,digit})<<")\n";
+  }/*
+  inputr image: [1,784]->Linear[784,15]->Tanh[1,15]->Linear[15,10]->[1,10]
+  */
+ std::vector<Tensor>parameter= model.parameters();
+ for(std::size_t epoch=0;epoch<5;++epoch){
+  std::cout<<"Epoch "<<epoch+1<<"\n";
+  MnistReader reader(path_images,path_labels);
+  double total_loss=0.0;
+  std::size_t seen=0;
+  while(seen<10000){
+    MnistBatch batch = reader.read_batch(
+      std::min<std::size_t>(64,10000-seen)
+    );
+    const Tensor inputs({batch.labels.size(),784},
+  std::move(batch.pixels));
+  for(Tensor& param:parameter){
+    param.zero_grad();
+  }
+  const Tensor logits =model.forward(inputs);
+  const Tensor probailities=softmax(logits);
+  Tensor loss = cross_entropy_loss(probailities,batch.labels);
+  loss.backward();
+  gradient_step(parameter,0.1);
+  total_loss += loss.at({})*batch.labels.size();
+  seen += batch.labels.size();
+  }
+  std::cout<<"Epoch "<<epoch+1<< " loss: "<<total_loss/seen<<"\n";
+  }
+  std::string test_labels="C:/proyectos_cpp/estructura_de_datos/mnist_data/t10k-labels-idx1-ubyte";
+  std::string test_images="C:/proyectos_cpp/estructura_de_datos/mnist_data/t10k-images-idx3-ubyte";
+  MnistReader test_reader(test_images,test_labels);
+  std::size_t correct=0;
+  std::size_t tested=0;
+
+  //now, test the model
+  while(tested<2000){
+
+    MnistBatch batch = test_reader.read_batch(
+      std::min<std::size_t>(64,2000-tested)
+    );
+    const Tensor inputs({batch.labels.size(),784},std::move(batch.pixels));
+    correct+=count_correct(model.forward(inputs),batch.labels);
+    tested+=batch.labels.size();
+  }
+    
+ std::cout << "Test accuracy: "
+          << (100.0 * static_cast<double>(correct) / static_cast<double>(tested))
+          << "%\n";}
 int main() {
 
   
 
 
-
-  train_xor();
+  train_mnist();
   std::cout << "Success!\n";
   return 0;
 }
